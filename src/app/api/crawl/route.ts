@@ -45,12 +45,19 @@ import { crawlWebsite } from "@/lib/crawler";
 export async function POST(req: NextRequest): Promise<Response> {
   try {
     const body = await req.json();
-    const { url } = body;
+    const { url, depth, maxPages } = body;
 
     if (!url) throw new ApiError(400, "URL is required");
     if (typeof url !== "string") throw new ApiError(400, "URL must be a string");
 
-    const data = await crawlWebsite({ url, depth: 2, maxPages: 100 });
+    const crawlDepth =
+      typeof depth === "number" && depth >= 1 && depth <= 10 ? depth : 2;
+    const crawlMaxPages =
+      typeof maxPages === "number" && maxPages >= 1 && maxPages <= 500
+        ? maxPages
+        : 100;
+
+    const data = await crawlWebsite({ url, depth: crawlDepth, maxPages: crawlMaxPages });
     return ApiResponse(true, 200, data, "Crawl job started successfully");
   } catch (error) {
     return handleException(error);

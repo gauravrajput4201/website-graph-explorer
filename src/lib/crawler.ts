@@ -19,6 +19,22 @@ function deduplicateEdges(edges: GraphEdge[]): GraphEdge[] {
   });
 }
 
+/**
+ * Depth based on URL path segments, relative to the start URL's path depth.
+ * e.g. if startUrl is "/" then "/blog/post" → 2, "/blog" → 1
+ * This makes the hierarchy match the URL structure rather than BFS hop count.
+ */
+function urlPathDepth(url: string, startPathDepth: number): number {
+  try {
+    const { pathname } = new URL(url);
+    if (!pathname || pathname === "/") return Math.max(0, 0 - startPathDepth);
+    const segments = pathname.split("/").filter(Boolean).length;
+    return Math.max(0, segments - startPathDepth);
+  } catch {
+    return 0;
+  }
+}
+
 export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
   const { url, depth, maxPages } = options;
 
@@ -29,6 +45,15 @@ export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
   const outEdgeCount: Record<string, number> = {};
 
   const startUrl = normalizeUrl(url);
+  const startPathDepth = (() => {
+    try {
+      const p = new URL(startUrl).pathname;
+      return p === "/" ? 0 : p.split("/").filter(Boolean).length;
+    } catch { return 0; }
+  })();
+
+  // queue uses BFS hop-depth (controls how deep to crawl)
+  // node.depth uses URL path depth (controls the visual hierarchy)
   const queue: { url: string; depth: number }[] = [{ url: startUrl, depth: 0 }];
 
   const origin = new URL(url).origin;
@@ -62,12 +87,12 @@ export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
         els.map((el) => (el as HTMLAnchorElement).href),
       );
 
-      // add current page to visited
+      // add current page to visited — depth is URL path depth (visual hierarchy)
       visited.set(current.url, {
         id: current.url,
         url: current.url,
         title,
-        depth: current.depth,
+        depth: urlPathDepth(current.url, startPathDepth),
         statusCode,
         inDegree: 0,
         outDegree: 0,
@@ -114,7 +139,7 @@ export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
         id: current.url,
         url: current.url,
         title: "",
-        depth: current.depth,
+        depth: urlPathDepth(current.url, startPathDepth),
         statusCode: 0,
         inDegree: 0,
         outDegree: 0,
@@ -129,8 +154,13 @@ export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
   // deduplicate edges
   const dedupedEdges = deduplicateEdges(edges);
 
+  // drop edges where the target was never actually visited (maxPages cut-off)
+  const validEdges = dedupedEdges.filter(
+    (e) => visited.has(e.source) && visited.has(e.target)
+  );
+
   // calculate inDegree and outDegree
-  for (const edge of dedupedEdges) {
+  for (const edge of validEdges) {
     const source = visited.get(edge.source);
     const target = visited.get(edge.target);
     if (source) source.outDegree++;
@@ -140,12 +170,12 @@ export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
   const nodes = Array.from(visited.values());
 
   console.log(
-    `\ncrawl complete — ${nodes.length} pages, ${dedupedEdges.length} links`,
+    `\ncrawl complete — ${nodes.length} pages, ${validEdges.length} links`,
   );
 
   return {
     nodes,
-    edges: dedupedEdges,
+    edges: validEdges,
     meta: {
       crawledAt: new Date().toISOString(),
       pageCount: nodes.length,
