@@ -29,6 +29,7 @@ export interface CrawlOptions {
   url: string;
   depth: number;
   maxPages: number;
+  respectRobots?: boolean;
 }
 
 export interface JobProgress {

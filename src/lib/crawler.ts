@@ -35,10 +35,107 @@ function urlPathDepth(url: string, startPathDepth: number): number {
   }
 }
 
-export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
-  const { url, depth, maxPages } = options;
+export type BlockedReason = "robots" | "timeout" | "error";
 
-  const browser = await chromium.launch();
+export interface VisitEvent {
+  url: string;
+  status: number;
+  blocked?: true;
+  blockedReason?: BlockedReason;
+}
+
+// ─── robots.txt ───────────────────────────────────────────────────────────────
+
+interface RobotsChecker {
+  isAllowed(url: string): boolean;
+}
+
+async function buildRobotsChecker(origin: string): Promise<RobotsChecker> {
+  const disallowed: string[] = [];
+  try {
+    const res = await fetch(`${origin}/robots.txt`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (res.ok) {
+      const text = await res.text();
+      let active = false;
+      for (const raw of text.split("\n")) {
+        const line = raw.trim();
+        if (/^user-agent:/i.test(line)) {
+          const agent = line.slice(11).trim();
+          active = agent === "*";
+        } else if (active && /^disallow:/i.test(line)) {
+          const path = line.slice(9).trim();
+          if (path) disallowed.push(path);
+        }
+      }
+    }
+  } catch {
+    // robots.txt unreachable — allow everything
+  }
+  return {
+    isAllowed(url: string): boolean {
+      try {
+        const { pathname } = new URL(url);
+        return !disallowed.some((p) => pathname.startsWith(p));
+      } catch {
+        return true;
+      }
+    },
+  };
+}
+
+// ─── stealth context ─────────────────────────────────────────────────────────
+
+async function createStealthContext(
+  browser: Awaited<ReturnType<typeof chromium.launch>>,
+) {
+  const context = await browser.newContext({
+    userAgent:
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    viewport: { width: 1366, height: 768 },
+    locale: "en-US",
+    extraHTTPHeaders: {
+      Accept:
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+      "Upgrade-Insecure-Requests": "1",
+    },
+  });
+
+  // Hide automation indicators that trigger bot-detection heuristics
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, "webdriver", { get: () => false });
+    // Remove Chromium CDP injection artifacts
+    const win = window as unknown as Record<string, unknown>;
+    delete win["cdc_adoQpoasnfa76pfcZLmcfl_Array"];
+    delete win["cdc_adoQpoasnfa76pfcZLmcfl_Promise"];
+    delete win["cdc_adoQpoasnfa76pfcZLmcfl_Symbol"];
+  });
+
+  return context;
+}
+
+export async function crawlWebsite(
+  options: CrawlOptions,
+  onVisit?: (event: VisitEvent) => void,
+): Promise<GraphData> {
+  const { url, depth, maxPages, respectRobots = false } = options;
+
+  const origin = new URL(url).origin;
+  const domain = new URL(url).hostname;
+
+  // build robots checker — fetch once before crawl starts
+  const robots = await buildRobotsChecker(origin);
+
+  const browser = await chromium.launch({
+    args: [
+      "--disable-blink-features=AutomationControlled",
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+    ],
+  });
+  const context = await createStealthContext(browser);
 
   const visited = new Map<string, GraphNode>();
   const edges: GraphEdge[] = [];
@@ -56,16 +153,20 @@ export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
   // node.depth uses URL path depth (controls the visual hierarchy)
   const queue: { url: string; depth: number }[] = [{ url: startUrl, depth: 0 }];
 
-  const origin = new URL(url).origin;
-  const domain = new URL(url).hostname;
-
   while (queue.length > 0 && visited.size < maxPages) {
     const current = queue.shift()!;
 
     if (visited.has(current.url)) continue;
     if (current.depth > depth) continue;
 
-    const page = await browser.newPage();
+    // robots.txt check — skip and notify if disallowed
+    if (respectRobots && !robots.isAllowed(current.url)) {
+      console.log(`⊘ [ROBOTS] ${current.url}`);
+      onVisit?.({ url: current.url, status: 0, blocked: true, blockedReason: "robots" });
+      continue;
+    }
+
+    const page = await context.newPage();
 
     try {
       // block images, fonts, css to speed up crawl
@@ -102,6 +203,18 @@ export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
         `✓ [${statusCode}] ${current.url} — ${links.length} links found`,
       );
 
+      // Detect root-URL access block — site is rejecting all automated requests
+      if (visited.size === 1 && current.url === startUrl && statusCode === 403) {
+        onVisit?.({ url: current.url, status: statusCode, blocked: true, blockedReason: "error" });
+        throw new Error(
+          `The site returned 403 Forbidden for ${domain}. ` +
+          "It may be blocking automated access (bot-detection, Cloudflare, or login required). " +
+          "Try a different site or disable Respect Robots.txt.",
+        );
+      }
+
+      onVisit?.({ url: current.url, status: statusCode });
+
       // filter same-domain links only
       for (const link of links) {
         try {
@@ -132,7 +245,12 @@ export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
         }
       }
     } catch (err) {
-      console.error(`✗ failed to crawl ${current.url}:`, err);
+      const isTimeout =
+        err instanceof Error &&
+        (err.name === "TimeoutError" || err.message.toLowerCase().includes("timeout"));
+      const blockedReason: BlockedReason = isTimeout ? "timeout" : "error";
+
+      console.error(`✗ [${blockedReason.toUpperCase()}] ${current.url}:`, err);
 
       // still add to visited with status 0
       visited.set(current.url, {
@@ -144,11 +262,14 @@ export async function crawlWebsite(options: CrawlOptions): Promise<GraphData> {
         inDegree: 0,
         outDegree: 0,
       });
+
+      onVisit?.({ url: current.url, status: 0, blocked: true, blockedReason });
     } finally {
       await page.close();
     }
   }
 
+  await context.close();
   await browser.close();
 
   // deduplicate edges
