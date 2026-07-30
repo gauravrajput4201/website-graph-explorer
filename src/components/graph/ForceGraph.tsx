@@ -65,6 +65,35 @@ function approxWidth(text: string): number {
   return Math.max(text.length * 6.8 + PAD_X * 2, 72);
 }
 
+/**
+ * Walk backwards through the DAG from `activeId` and collect every ancestor
+ * node and every edge that lies on that path.
+ */
+function buildAncestorPath(
+  activeId: string,
+  edges: GraphEdge[],
+): { pathNodes: Set<string>; pathEdgeKeys: Set<string> } {
+  const pathNodes    = new Set<string>([activeId]);
+  const pathEdgeKeys = new Set<string>();
+  const queue        = [activeId];
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const e of edges) {
+      if (e.target !== current) continue;
+      const key = `${e.source}|${e.target}`;
+      if (pathEdgeKeys.has(key)) continue;
+      pathEdgeKeys.add(key);
+      if (!pathNodes.has(e.source)) {
+        pathNodes.add(e.source);
+        queue.push(e.source);
+      }
+    }
+  }
+
+  return { pathNodes, pathEdgeKeys };
+}
+
 // ─── component ────────────────────────────────────────────────────────────────
 
 export function ForceGraph({ data, selectedNodeId, onNodeSelect }: Props) {
@@ -230,38 +259,32 @@ export function ForceGraph({ data, selectedNodeId, onNodeSelect }: Props) {
       .attr("pointer-events",    "none")
       .text(d => d.label);
 
-    // ── highlight helper: edges + neighbour nodes ───────────────────────────
+    // ── highlight helper: full ancestor path up to root ──────────────────
     function applyHighlight(activeId: string | null) {
-      // Build set of directly connected neighbour IDs
-      const neighbours = new Set<string>();
-      if (activeId) {
-        for (const e of edges) {
-          if (e.source === activeId || e.target === activeId) {
-            neighbours.add(e.source);
-            neighbours.add(e.target);
-          }
-        }
-        neighbours.delete(activeId);
-      }
+      const { pathNodes, pathEdgeKeys } = activeId
+        ? buildAncestorPath(activeId, edges)
+        : { pathNodes: new Set<string>(), pathEdgeKeys: new Set<string>() };
 
-      // Edges — fade others first, then raise highlighted ones to front
+      const onPath = (e: GraphEdge) => pathEdgeKeys.has(`${e.source}|${e.target}`);
+
+      // Edges
       edgeG.selectAll<SVGPathElement, GraphEdge>("path")
-        .attr("stroke",         e => activeId && (e.source === activeId || e.target === activeId) ? EDGE_HIGHLIGHT : EDGE_COLOR)
-        .attr("stroke-opacity", e => activeId ? (e.source === activeId || e.target === activeId ? 0.9 : 0.08) : 0.55)
-        .attr("stroke-width",   e => activeId && (e.source === activeId || e.target === activeId) ? 1.5 : 1)
-        .attr("marker-end",     e => activeId && (e.source === activeId || e.target === activeId) ? "url(#dag-arrow-hl)" : "url(#dag-arrow)");
-      // Raise highlighted edges so they render on top of faded ones
+        .attr("stroke",         e => activeId && onPath(e) ? EDGE_HIGHLIGHT : EDGE_COLOR)
+        .attr("stroke-opacity", e => activeId ? (onPath(e) ? 0.9 : 0.08) : 0.55)
+        .attr("stroke-width",   e => activeId && onPath(e) ? 1.5 : 1)
+        .attr("marker-end",     e => activeId && onPath(e) ? "url(#dag-arrow-hl)" : "url(#dag-arrow)");
+      // Raise ancestor-path edges above faded ones
       if (activeId) {
         edgeG.selectAll<SVGPathElement, GraphEdge>("path")
-          .filter(e => e.source === activeId || e.target === activeId)
+          .filter(e => onPath(e))
           .raise();
       }
 
       // Nodes
       nodeG.select<SVGRectElement>("rect")
         .attr("fill",         d => d.id === activeId ? BOX_FILL_SEL : BOX_FILL)
-        .attr("stroke",       d => (d.id === activeId || neighbours.has(d.id)) ? BOX_STROKE_SEL : (activeId ? "oklch(0.26 0 0)" : BOX_STROKE))
-        .attr("stroke-width", d => d.id === activeId ? 1.5 : 1);
+        .attr("stroke",       d => pathNodes.has(d.id) ? BOX_STROKE_SEL : (activeId ? "oklch(0.26 0 0)" : BOX_STROKE))
+        .attr("stroke-width", d => pathNodes.has(d.id) ? 1.5 : 1);
     }
 
     // Apply initial selection highlight if a node is already selected
@@ -304,7 +327,7 @@ export function ForceGraph({ data, selectedNodeId, onNodeSelect }: Props) {
     const bx1   = Math.max(...allX1) + CANVAS_PAD;
     const by0   = Math.min(...allY0) - CANVAS_PAD;
     const by1   = Math.max(...allY1) + CANVAS_PAD;
-    const scale = Math.min(width / (bx1 - bx0 || 1), height / (by1 - by0 || 1), 1.0);
+    const scale = Math.min(width / (bx1 - bx0 || 1), height / (by1 - by0 || 1), 1.0) * 1.2;
     const tx    = (width  - (bx0 + bx1) * scale) / 2;
     const ty    = (height - (by0 + by1) * scale) / 2;
     svg.call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
@@ -317,35 +340,33 @@ export function ForceGraph({ data, selectedNodeId, onNodeSelect }: Props) {
     if (!svgRef.current) return;
     const svg = d3.select(svgRef.current);
 
-    // Derive connected neighbour IDs from the bound edge data
-    const neighbours = new Set<string>();
-    if (selectedNodeId) {
-      svg.selectAll<SVGPathElement, GraphEdge>("g.edges path").each(e => {
-        if (e.source === selectedNodeId || e.target === selectedNodeId) {
-          neighbours.add(e.source);
-          neighbours.add(e.target);
-        }
-      });
-      neighbours.delete(selectedNodeId);
-    }
+    // Re-collect edges from bound SVG data, then walk ancestor path
+    const allEdges: GraphEdge[] = [];
+    svg.selectAll<SVGPathElement, GraphEdge>("g.edges path").each(e => allEdges.push(e));
+
+    const { pathNodes, pathEdgeKeys } = selectedNodeId
+      ? buildAncestorPath(selectedNodeId, allEdges)
+      : { pathNodes: new Set<string>(), pathEdgeKeys: new Set<string>() };
+
+    const onPath = (e: GraphEdge) => pathEdgeKeys.has(`${e.source}|${e.target}`);
 
     // Node rects
     svg.selectAll<SVGGElement, PositionedNode>("g.node")
       .select("rect")
       .attr("fill",         d => d.id === selectedNodeId ? BOX_FILL_SEL : BOX_FILL)
-      .attr("stroke",       d => (d.id === selectedNodeId || neighbours.has(d.id)) ? BOX_STROKE_SEL : (selectedNodeId ? "oklch(0.26 0 0)" : BOX_STROKE))
-      .attr("stroke-width", d => d.id === selectedNodeId ? 1.5 : 1);
+      .attr("stroke",       d => pathNodes.has(d.id) ? BOX_STROKE_SEL : (selectedNodeId ? "oklch(0.26 0 0)" : BOX_STROKE))
+      .attr("stroke-width", d => pathNodes.has(d.id) ? 1.5 : 1);
 
-    // Edge + arrowhead
+    // Edges + arrowheads
     svg.selectAll<SVGPathElement, GraphEdge>("g.edges path")
-      .attr("stroke",         e => selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId) ? EDGE_HIGHLIGHT : EDGE_COLOR)
-      .attr("stroke-opacity", e => selectedNodeId ? (e.source === selectedNodeId || e.target === selectedNodeId ? 0.9 : 0.08) : 0.55)
-      .attr("stroke-width",   e => selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId) ? 1.5 : 1)
-      .attr("marker-end",     e => selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId) ? "url(#dag-arrow-hl)" : "url(#dag-arrow)");
-    // Raise highlighted edges above faded ones
+      .attr("stroke",         e => selectedNodeId && onPath(e) ? EDGE_HIGHLIGHT : EDGE_COLOR)
+      .attr("stroke-opacity", e => selectedNodeId ? (onPath(e) ? 0.9 : 0.08) : 0.55)
+      .attr("stroke-width",   e => selectedNodeId && onPath(e) ? 1.5 : 1)
+      .attr("marker-end",     e => selectedNodeId && onPath(e) ? "url(#dag-arrow-hl)" : "url(#dag-arrow)");
+    // Raise ancestor-path edges above faded ones
     if (selectedNodeId) {
       svg.selectAll<SVGPathElement, GraphEdge>("g.edges path")
-        .filter(e => e.source === selectedNodeId || e.target === selectedNodeId)
+        .filter(e => onPath(e))
         .raise();
     }
   }, [selectedNodeId]);
