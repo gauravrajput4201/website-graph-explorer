@@ -44,6 +44,7 @@ export default function GraphPage() {
   const [graphData, setGraphData] = useState<GraphData | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [isStopped, setIsStopped] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
   const [crawlLog, setCrawlLog] = useState<LogEntry[]>([]);
 
@@ -55,6 +56,7 @@ export default function GraphPage() {
     setPhase("loading");
     setErrorMsg("");
     setIsStopped(false);
+    setTimedOut(false);
     setSelectedNode(null);
     setCrawlLog([]);
 
@@ -106,6 +108,7 @@ export default function GraphPage() {
             blockedReason?: BlockedReason;
             data?: GraphData;
             message?: string;
+            timedOut?: boolean;
           };
 
           if (event.type === "log" && event.url != null && event.status != null) {
@@ -118,6 +121,7 @@ export default function GraphPage() {
             };
             setCrawlLog((prev) => [...prev.slice(-99), entry]);
           } else if (event.type === "done" && event.data) {
+            if (event.timedOut) setTimedOut(true);
             setGraphData(event.data);
             setPhase("done");
           } else if (event.type === "error") {
@@ -188,11 +192,19 @@ export default function GraphPage() {
             />
           )}
           {phase === "done" && graphData && (
-            <ForceGraph
-              data={graphData}
-              selectedNodeId={selectedNode?.id ?? null}
-              onNodeSelect={setSelectedNode}
-            />
+            <>
+              {timedOut && (
+                <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-400 shadow-sm">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  Crawl hit the 5-minute limit — showing partial results.
+                </div>
+              )}
+              <ForceGraph
+                data={graphData}
+                selectedNodeId={selectedNode?.id ?? null}
+                onNodeSelect={setSelectedNode}
+              />
+            </>
           )}
         </div>
 
