@@ -94,6 +94,35 @@ function buildAncestorPath(
   return { pathNodes, pathEdgeKeys };
 }
 
+/**
+ * Walk forwards through the DAG from `activeId` and collect every descendant
+ * node and every edge that lies on that path.
+ */
+function buildDescendantPath(
+  activeId: string,
+  edges: GraphEdge[],
+): { pathNodes: Set<string>; pathEdgeKeys: Set<string> } {
+  const pathNodes    = new Set<string>([activeId]);
+  const pathEdgeKeys = new Set<string>();
+  const queue        = [activeId];
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const e of edges) {
+      if (e.source !== current) continue;
+      const key = `${e.source}|${e.target}`;
+      if (pathEdgeKeys.has(key)) continue;
+      pathEdgeKeys.add(key);
+      if (!pathNodes.has(e.target)) {
+        pathNodes.add(e.target);
+        queue.push(e.target);
+      }
+    }
+  }
+
+  return { pathNodes, pathEdgeKeys };
+}
+
 // ─── component ────────────────────────────────────────────────────────────────
 
 export function ForceGraph({ data, selectedNodeId, onNodeSelect }: Props) {
@@ -259,11 +288,16 @@ export function ForceGraph({ data, selectedNodeId, onNodeSelect }: Props) {
       .attr("pointer-events",    "none")
       .text(d => d.label);
 
-    // ── highlight helper: full ancestor path up to root ──────────────────
+    // ── highlight helper: full ancestor path up to root + all descendants ──
     function applyHighlight(activeId: string | null) {
-      const { pathNodes, pathEdgeKeys } = activeId
-        ? buildAncestorPath(activeId, edges)
-        : { pathNodes: new Set<string>(), pathEdgeKeys: new Set<string>() };
+      let pathNodes    = new Set<string>();
+      let pathEdgeKeys = new Set<string>();
+      if (activeId) {
+        const ancestor   = buildAncestorPath(activeId, edges);
+        const descendant = buildDescendantPath(activeId, edges);
+        pathNodes    = new Set([...ancestor.pathNodes,    ...descendant.pathNodes]);
+        pathEdgeKeys = new Set([...ancestor.pathEdgeKeys, ...descendant.pathEdgeKeys]);
+      }
 
       const onPath = (e: GraphEdge) => pathEdgeKeys.has(`${e.source}|${e.target}`);
 
@@ -344,9 +378,14 @@ export function ForceGraph({ data, selectedNodeId, onNodeSelect }: Props) {
     const allEdges: GraphEdge[] = [];
     svg.selectAll<SVGPathElement, GraphEdge>("g.edges path").each(e => allEdges.push(e));
 
-    const { pathNodes, pathEdgeKeys } = selectedNodeId
-      ? buildAncestorPath(selectedNodeId, allEdges)
-      : { pathNodes: new Set<string>(), pathEdgeKeys: new Set<string>() };
+    let pathNodes    = new Set<string>();
+    let pathEdgeKeys = new Set<string>();
+    if (selectedNodeId) {
+      const ancestor   = buildAncestorPath(selectedNodeId, allEdges);
+      const descendant = buildDescendantPath(selectedNodeId, allEdges);
+      pathNodes    = new Set([...ancestor.pathNodes,    ...descendant.pathNodes]);
+      pathEdgeKeys = new Set([...ancestor.pathEdgeKeys, ...descendant.pathEdgeKeys]);
+    }
 
     const onPath = (e: GraphEdge) => pathEdgeKeys.has(`${e.source}|${e.target}`);
 
