@@ -30,6 +30,8 @@ export interface CrawlOptions {
   depth: number;
   maxPages: number;
   respectRobots?: boolean;
+  /** Optional signal to abort the crawl early and return partial results. */
+  signal?: AbortSignal;
 }
 
 export interface JobProgress {

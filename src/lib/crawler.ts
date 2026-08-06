@@ -120,7 +120,7 @@ export async function crawlWebsite(
   options: CrawlOptions,
   onVisit?: (event: VisitEvent) => void,
 ): Promise<GraphData> {
-  const { url, depth, maxPages, respectRobots = false } = options;
+  const { url, depth, maxPages, respectRobots = false, signal } = options;
 
   const origin = new URL(url).origin;
   const domain = new URL(url).hostname;
@@ -153,7 +153,7 @@ export async function crawlWebsite(
   // node.depth uses URL path depth (controls the visual hierarchy)
   const queue: { url: string; depth: number }[] = [{ url: startUrl, depth: 0 }];
 
-  while (queue.length > 0 && visited.size < maxPages) {
+  while (queue.length > 0 && visited.size < maxPages && !signal?.aborted) {
     const current = queue.shift()!;
 
     if (visited.has(current.url)) continue;
