@@ -129,7 +129,7 @@ export default function LandingPage() {
                 : "bg-card border border-border hover:border-muted-foreground/30"
             }`}
           >
-            <Globe className="w-5 h-5 text-muted-foreground/60 shrink-0" />
+            <Globe className={`w-5 h-5 shrink-0 transition-colors ${focused && !error ? "text-primary" : "text-muted-foreground/60"}`} />
             <Input
               ref={inputRef}
               type="url"

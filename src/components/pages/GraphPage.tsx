@@ -6,8 +6,10 @@ import {
   AlertCircle,
   ArrowLeft,
   Globe,
+  Network,
   RefreshCw,
   Square,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ForceGraph } from "@/components/graph/ForceGraph";
@@ -36,20 +38,23 @@ function pathFromUrl(raw: string): string {
 
 export default function GraphPage() {
   const router = useRouter();
-  const { url, depth, maxPages, respectRobots } = useCrawlStore();
+  const { url, depth, maxPages, respectRobots, setUrl } = useCrawlStore();
 
   const [phase, setPhase] = useState<Phase>("loading");
   const [graphData, setGraphData] = useState<GraphData | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
+  const [isStopped, setIsStopped] = useState(false);
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
   const [crawlLog, setCrawlLog] = useState<LogEntry[]>([]);
 
   const abortRef = useRef<AbortController | null>(null);
   const domain = url ? parseDomain(url) : "";
 
-  const startCrawl = useCallback(async () => {
+  const startCrawl = useCallback(async (overrideUrl?: string) => {
+    const crawlUrl = overrideUrl ?? url;
     setPhase("loading");
     setErrorMsg("");
+    setIsStopped(false);
     setSelectedNode(null);
     setCrawlLog([]);
 
@@ -63,7 +68,7 @@ export default function GraphPage() {
       const res = await fetch("/api/crawl", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, depth, maxPages, respectRobots }),
+        body: JSON.stringify({ url: crawlUrl, depth, maxPages, respectRobots }),
         signal,
       });
       clearTimeout(timer);
@@ -149,7 +154,16 @@ export default function GraphPage() {
         graphData={graphData}
         dotClass={phaseDotClass(phase)}
         onBack={() => router.push("/")}
-        onStop={() => abortRef.current?.abort()}
+        onStop={() => {
+          abortRef.current?.abort();
+          setIsStopped(true);
+          setErrorMsg("Crawl was stopped.");
+          setPhase("error");
+        }}
+        onNewCrawl={(newUrl) => {
+          setUrl(newUrl);
+          startCrawl(newUrl);
+        }}
       />
 
       <div className="flex flex-1 min-h-0">
@@ -164,8 +178,13 @@ export default function GraphPage() {
           {phase === "error" && (
             <CrawlError
               message={errorMsg}
+              isStopped={isStopped}
+              currentUrl={url}
               onBack={() => router.push("/")}
-              onRetry={startCrawl}
+              onRetry={(newUrl) => {
+                setUrl(newUrl);
+                startCrawl(newUrl);
+              }}
             />
           )}
           {phase === "done" && graphData && (
@@ -197,53 +216,87 @@ interface GraphHeaderProps {
   dotClass: string;
   onBack: () => void;
   onStop: () => void;
+  onNewCrawl: (url: string) => void;
 }
 
-function GraphHeader({ url, phase, graphData, dotClass, onBack, onStop }: GraphHeaderProps) {
+function GraphHeader({ url, phase, graphData, dotClass, onBack, onStop, onNewCrawl }: GraphHeaderProps) {
+  const [urlInput, setUrlInput] = useState(url);
+
+  function handleSubmit() {
+    const trimmed = urlInput.trim();
+    if (trimmed) onNewCrawl(trimmed);
+  }
+
   return (
-    <header className="shrink-0 h-14 flex items-center gap-3 px-4 border-b border-border bg-card">
-      <button
+    <header className="shrink-0 h-14 flex items-center gap-2.5 px-4 border-b border-border bg-card">
+      {/* Back */}
+      <Button
+        variant="ghost"
+        size="icon"
         onClick={onBack}
-        className="text-muted-foreground hover:text-foreground transition-colors shrink-0"
+        className="text-muted-foreground hover:text-foreground h-8 w-8 shrink-0"
         aria-label="Go back"
       >
         <ArrowLeft className="w-4 h-4" />
-      </button>
+      </Button>
 
-      <span className="text-sm font-semibold text-foreground shrink-0">
-        Website Graph Explorer
-      </span>
-      <div className="w-px h-4 bg-border shrink-0" />
-
-      <div className="flex-1 flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-background/50 min-w-0">
-        <Globe className="w-3.5 h-3.5 text-muted-foreground/50 shrink-0" />
-        <span className="text-xs font-mono text-muted-foreground truncate flex-1">{url}</span>
-        {phase === "loading"
-          ? <RefreshCw className="w-3 h-3 text-primary animate-spin shrink-0" />
-          : <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClass}`} />
-        }
+      {/* Brand */}
+      <div className="flex items-center gap-2 shrink-0">
+        <Network className="w-4 h-4 text-primary" />
+        <span className="text-sm font-semibold text-foreground">Graph Explorer</span>
       </div>
 
+      <div className="w-px h-4 bg-border mx-0.5 shrink-0" />
+
+      {/* URL chip — editable when done */}
+      {phase === "done" ? (
+        <div className="group flex-1 flex items-center gap-2.5 px-4 py-2 rounded-xl border border-border bg-card min-w-0 focus-within:border-ring transition-colors">
+          <Globe className="w-3.5 h-3.5 text-muted-foreground/50 group-focus-within:text-primary shrink-0 transition-colors" />
+          <input
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
+            placeholder="Enter URL to crawl..."
+            className="flex-1 bg-transparent text-xs font-mono text-muted-foreground outline-none placeholder:text-muted-foreground/40 min-w-0"
+          />
+          <button
+            onClick={handleSubmit}
+            disabled={!urlInput.trim()}
+            className="text-muted-foreground/40 hover:text-primary transition-colors disabled:opacity-30 shrink-0"
+            aria-label="Crawl again"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ) : (
+        <div className="flex-1 flex items-center gap-2.5 px-4 py-2 rounded-xl border border-border bg-card min-w-0">
+          <Globe className="w-3.5 h-3.5 text-muted-foreground/50 shrink-0" />
+          <span className="text-xs font-mono text-muted-foreground truncate flex-1">{url}</span>
+          {phase === "loading"
+            ? <RefreshCw className="w-3 h-3 text-blue-400 animate-spin shrink-0" />
+            : <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClass}`} />
+          }
+        </div>
+      )}
+
+      {/* Stats chip */}
+      {phase === "done" && graphData && (
+        <div className="flex items-center gap-2 px-4 py-2 rounded-xl border border-border bg-card text-xs font-medium text-muted-foreground shrink-0">
+          <span><span className="text-foreground">{graphData.meta.pageCount}</span> pages</span>
+          <span className="w-px h-3 bg-border" />
+          <span><span className="text-foreground">{graphData.edges.length}</span> links</span>
+        </div>
+      )}
+
+      {/* Stop chip */}
       {phase === "loading" && (
         <button
           onClick={onStop}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 hover:bg-red-500/20 transition-colors text-xs font-medium shrink-0"
+          className="flex items-center gap-2 px-4 py-2 rounded-xl border border-red-500/20 bg-red-500/5 text-red-400 hover:bg-red-500/10 transition-all text-xs font-medium shrink-0"
         >
           <Square className="w-3 h-3 fill-current" />
           Stop
         </button>
-      )}
-
-      {phase === "done" && graphData && (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground shrink-0">
-          <span>
-            <span className="text-foreground font-semibold">{graphData.meta.pageCount}</span> pages
-          </span>
-          <span className="w-px h-3 bg-border" />
-          <span>
-            <span className="text-foreground font-semibold">{graphData.edges.length}</span> links
-          </span>
-        </div>
       )}
     </header>
   );
@@ -251,27 +304,82 @@ function GraphHeader({ url, phase, graphData, dotClass, onBack, onStop }: GraphH
 
 interface CrawlErrorProps {
   message: string;
+  isStopped: boolean;
+  currentUrl: string;
   onBack: () => void;
-  onRetry: () => void;
+  onRetry: (url: string) => void;
 }
 
-function CrawlError({ message, onBack, onRetry }: CrawlErrorProps) {
+function CrawlError({ message, isStopped, currentUrl, onBack, onRetry }: CrawlErrorProps) {
+  const [inputUrl, setInputUrl] = useState(currentUrl);
+
+  function handleRetry() {
+    const trimmed = inputUrl.trim();
+    if (trimmed) onRetry(trimmed);
+  }
+
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-5">
-      <div className="w-14 h-14 rounded-full border border-red-500/20 bg-red-500/5 flex items-center justify-center">
-        <AlertCircle className="w-6 h-6 text-red-400" />
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-8 px-6">
+      {/* Icon */}
+      <div className={`w-20 h-20 rounded-full flex items-center justify-center ${
+        isStopped
+          ? "border border-amber-500/20 bg-amber-500/5"
+          : "border border-red-500/20 bg-red-500/5"
+      }`}>
+        {isStopped
+          ? <Square className="w-8 h-8 text-amber-400" />
+          : <AlertCircle className="w-8 h-8 text-red-400" />
+        }
       </div>
-      <div className="text-center space-y-1.5">
-        <p className="text-sm font-semibold text-foreground">Crawl Failed</p>
-        <p className="text-xs text-muted-foreground max-w-xs leading-relaxed">{message}</p>
+
+      {/* Message */}
+      <div className="text-center space-y-2 max-w-sm">
+        <p className="text-2xl font-semibold text-foreground">
+          {isStopped ? "Crawl Stopped" : "Crawl Failed"}
+        </p>
+        <p className="text-sm text-muted-foreground leading-relaxed">{message}</p>
       </div>
-      <div className="flex gap-3">
-        <Button variant="outline" size="sm" onClick={onBack}>
-          <ArrowLeft className="w-3.5 h-3.5" /> Go Back
-        </Button>
-        <Button size="sm" onClick={onRetry} className="bg-primary hover:bg-accent text-primary-foreground">
-          <RefreshCw className="w-3.5 h-3.5" /> Try Again
-        </Button>
+
+      {/* URL input */}
+      <div className="w-full max-w-md space-y-3">
+        <div className="group flex items-center gap-3 px-4 py-3 rounded-xl border border-border bg-card focus-within:border-ring transition-colors">
+          <Globe className="w-4 h-4 text-muted-foreground/50 group-focus-within:text-primary shrink-0 transition-colors" />
+          <input
+            value={inputUrl}
+            onChange={(e) => setInputUrl(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleRetry()}
+            placeholder="https://example.com"
+            className="flex-1 bg-transparent text-sm font-mono text-foreground placeholder:text-muted-foreground/40 outline-none min-w-0"
+          />
+          {inputUrl !== currentUrl && (
+            <button
+              onClick={() => setInputUrl(currentUrl)}
+              className="text-muted-foreground/40 hover:text-muted-foreground transition-colors shrink-0"
+              aria-label="Reset URL"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex gap-3">
+          <Button
+            variant="outline"
+            className="flex-1 h-11 rounded-xl text-sm font-medium"
+            onClick={onBack}
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Go Back
+          </Button>
+          <Button
+            className="flex-1 h-11 rounded-xl text-sm font-semibold bg-primary hover:bg-primary/90 text-primary-foreground"
+            onClick={handleRetry}
+            disabled={!inputUrl.trim()}
+          >
+            <RefreshCw className="w-4 h-4" />
+            Crawl Again
+          </Button>
+        </div>
       </div>
     </div>
   );
