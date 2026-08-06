@@ -6,6 +6,9 @@ import { createRateLimiter, getClientIp } from "@/lib/rateLimit";
 import { validateCrawlUrl } from "@/lib/ssrf";
 import { crawlCacheKey, getCrawlCache, setCrawlCache } from "@/lib/crawlCache";
 
+// Tell Vercel this is a long-running streaming route (requires Pro plan for > 10 s)
+export const maxDuration = 300; // 5 minutes — matches CRAWL_TIMEOUT_MS
+
 const rateLimiter = createRateLimiter({ limit: 10, windowMs: 60_000, prefix: "rl:crawl" });
 const CRAWL_TIMEOUT_MS = 5 * 60_000; // 5 minutes
 

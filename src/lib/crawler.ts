@@ -1,5 +1,30 @@
-import { chromium } from "playwright";
+import { chromium } from "playwright-core";
+import type { LaunchOptions } from "playwright-core";
 import { GraphData, GraphNode, GraphEdge, CrawlOptions } from "@/types";
+
+/**
+ * Returns launch options for Chromium, adapting to the runtime environment:
+ *  - Vercel / AWS Lambda: uses @sparticuz/chromium (pre-built Lambda binary)
+ *  - Local dev: uses the browser installed by `npx playwright install chromium`
+ */
+async function getLaunchOptions(): Promise<LaunchOptions> {
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    const sparticuz = await import("@sparticuz/chromium");
+    return {
+      args: sparticuz.default.args,
+      executablePath: await sparticuz.default.executablePath(),
+      headless: true,
+    };
+  }
+  return {
+    args: [
+      "--disable-blink-features=AutomationControlled",
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+    ],
+    headless: true,
+  };
+}
 
 // normalize url — remove trailing slash, query params, hash
 function normalizeUrl(url: string): string {
@@ -128,13 +153,7 @@ export async function crawlWebsite(
   // build robots checker — fetch once before crawl starts
   const robots = await buildRobotsChecker(origin);
 
-  const browser = await chromium.launch({
-    args: [
-      "--disable-blink-features=AutomationControlled",
-      "--no-sandbox",
-      "--disable-setuid-sandbox",
-    ],
-  });
+  const browser = await chromium.launch(await getLaunchOptions());
   const context = await createStealthContext(browser);
 
   const visited = new Map<string, GraphNode>();
