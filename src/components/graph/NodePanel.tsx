@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Check, Copy, ExternalLink, Hash, X } from "lucide-react";
 import type { GraphNode } from "@/types";
+import { isFailedStatus, statusLabel, nodeKind, KIND_LABEL } from "@/lib/crawlUtils";
 
 interface NodePanelProps {
   node: GraphNode;
@@ -10,10 +11,10 @@ interface NodePanelProps {
 }
 
 function statusMeta(code: number): { label: string; color: string; bg: string } {
-  if (code === 0)   return { label: "Unknown", color: "text-muted-foreground", bg: "bg-muted/40" };
-  if (code >= 500)  return { label: String(code), color: "text-red-400",     bg: "bg-red-500/10" };
-  if (code >= 400)  return { label: String(code), color: "text-amber-400",   bg: "bg-amber-500/10" };
-  return               { label: String(code), color: "text-emerald-400", bg: "bg-emerald-500/10" };
+  // Anything that failed to retrieve (4xx / 5xx / no response) uses the error colour.
+  if (code < 0) return { label: "No HTTP status", color: "text-muted-foreground", bg: "bg-muted/40" };
+  if (isFailedStatus(code)) return { label: statusLabel(code), color: "text-red-400", bg: "bg-red-500/10" };
+  return { label: statusLabel(code), color: "text-emerald-400", bg: "bg-emerald-500/10" };
 }
 
 export function NodePanel({ node, onClose }: NodePanelProps) {
@@ -26,7 +27,14 @@ export function NodePanel({ node, onClose }: NodePanelProps) {
   }
 
   const { label, color, bg } = statusMeta(node.statusCode);
-  const path = (() => { try { return new URL(node.url).pathname || "/"; } catch { return node.url; } })();
+  const kind = nodeKind(node);
+  const isPage = kind === "page";
+  // pages show their path; other links show the full target (host, file name, address…)
+  const path = isPage
+    ? (() => { try { return new URL(node.url).pathname || "/"; } catch { return node.url; } })()
+    : node.url.replace(/^(mailto|tel):/, "");
+  const fallbackTitle = isPage ? "Untitled Page" : node.url.replace(/^(mailto|tel):/, "");
+  const openLabel = { page: "Open Page", file: "Open File", external: "Open Link", email: "Send Email", phone: "Call" }[kind];
 
   return (
     <>
@@ -48,12 +56,15 @@ export function NodePanel({ node, onClose }: NodePanelProps) {
         {/* Title hero */}
         <div className="px-4 py-4 border-b border-border/60 space-y-2.5">
           <p className="text-sm font-semibold text-foreground leading-snug line-clamp-3">
-            {node.title || "Untitled Page"}
+            {node.title || fallbackTitle}
           </p>
           <p className="text-[11px] font-mono text-muted-foreground/50 truncate">{path}</p>
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold ${color} ${bg}`}>
               {label}
+            </span>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium text-muted-foreground bg-muted/40">
+              {KIND_LABEL[kind]}
             </span>
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium text-muted-foreground bg-muted/40">
               <Hash className="w-2.5 h-2.5" />
@@ -64,7 +75,9 @@ export function NodePanel({ node, onClose }: NodePanelProps) {
 
         {/* URL */}
         <div className="px-4 py-3 border-b border-border/60">
-          <p className="text-[10px] uppercase tracking-widest text-muted-foreground/40 mb-1.5">Full URL</p>
+          <p className="text-[10px] uppercase tracking-widest text-muted-foreground/40 mb-1.5">
+            {kind === "email" ? "Address" : kind === "phone" ? "Number" : "Full URL"}
+          </p>
           <div className="flex items-start gap-1.5">
             <p className="text-[11px] text-muted-foreground break-all leading-relaxed flex-1 font-mono">{node.url}</p>
             <button
@@ -97,7 +110,7 @@ export function NodePanel({ node, onClose }: NodePanelProps) {
                 <span className="text-[10px] font-medium text-muted-foreground/60">Outbound</span>
               </div>
               <p className="text-2xl font-bold text-foreground leading-none mt-1">{node.outDegree}</p>
-              <p className="text-[10px] text-muted-foreground/40">links going out</p>
+              <p className="text-[10px] text-muted-foreground/40">{isPage ? "links going out" : "not crawled"}</p>
             </div>
           </div>
         </div>
@@ -111,7 +124,7 @@ export function NodePanel({ node, onClose }: NodePanelProps) {
           rel="noopener noreferrer"
           className="flex items-center justify-center gap-1.5 w-full py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors"
         >
-          Open Page
+          {openLabel}
           <ExternalLink className="w-3.5 h-3.5" />
         </a>
       </div>

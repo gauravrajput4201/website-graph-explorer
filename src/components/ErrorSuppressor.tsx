@@ -7,7 +7,7 @@ export function ErrorSuppressor({ children }: { children: React.ReactNode }) {
     // Suppress console.error for specific warnings
     const originalError = console.error;
     
-    console.error = (...args: any[]) => {
+    console.error = (...args: unknown[]) => {
       const message = String(args[0] || '');
       
       if (
@@ -17,7 +17,7 @@ export function ErrorSuppressor({ children }: { children: React.ReactNode }) {
         return;
       }
       
-      originalError.apply(console, args as any);
+      originalError.apply(console, args);
     };
 
     return () => {

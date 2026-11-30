@@ -28,7 +28,11 @@ export default function RootLayout({
       lang="en"
       className={`${inter.variable} ${geistMono.variable} dark`}
     >
-      <body className="min-h-screen">{children}<Analytics /></body>
+      <body className="min-h-screen">
+        {children}
+        {/* Vercel Analytics only works on Vercel — skip it on Railway / Render / Docker */}
+        {process.env.VERCEL && <Analytics />}
+      </body>
     </html>
   );
 }

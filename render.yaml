@@ -1,0 +1,37 @@
+# Render Blueprint — Website Graph Explorer
+# Render dashboard → New → Blueprint → pick this repo.
+# Reference: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: graph-site
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    # 0.5 CPU / 512 MB. Measured peak ≈ 350 MB with 2 crawls, so 512 MB is
+    # safe with ONE crawl at a time. For 2+ parallel crawls use 1c-2g and
+    # raise MAX_CONCURRENT_CRAWLS. ("free" is 0.1 CPU — too slow for Chromium.)
+    plan: 0.5c-512mb
+    region: singapore # closest Render region to India; cannot be changed later
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    # Render injects PORT=10000; the standalone server reads it automatically.
+    envVars:
+      - key: MAX_CONCURRENT_CRAWLS
+        value: "1"
+      - key: MAX_CRAWL_DEPTH
+        value: "5"
+      - key: MAX_CRAWL_PAGES
+        value: "200"
+      # Optional crawl cache — uncomment together with the keyvalue service below
+      # - key: REDIS_URL
+      #   fromService:
+      #     name: graph-cache
+      #     type: keyvalue
+      #     property: connectionString
+
+  # Optional: Redis-compatible cache (free: 25 MB). Without it the app runs
+  # fine — no crawl cache, rate limiting stays in-memory (single instance).
+  # - type: keyvalue
+  #   name: graph-cache
+  #   plan: free
+  #   region: singapore
+  #   ipAllowList: [] # private network only

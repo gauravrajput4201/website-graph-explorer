@@ -1,0 +1,14 @@
+# keep the build context small and never ship local secrets
+node_modules
+.next
+.git
+.gitignore
+.env*
+!.env.example
+.playwright-mcp
+.DS_Store
+npm-debug.log*
+public/screenshots
+README.md
+Dockerfile
+.dockerignore

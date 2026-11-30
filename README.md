@@ -121,11 +121,13 @@ All crawl settings are set interactively on the landing page and persisted in Zu
 
 | Setting | Options | Default | Description |
 |---|---|---|---|
-| Depth | 1 – 5 | 2 | How many link-levels deep to follow |
-| Max Pages | 25, 50, 100, 200 | 100 | Hard cap on total pages crawled |
-| Respect robots.txt | On / Off | Off | Skip URLs disallowed by the site's robots.txt |
+| Depth | 1 – 5 | 3 | How many link-levels deep to follow |
+| Max Pages | 25, 50, 100, 200 | 50 | Hard cap on total pages crawled |
+| Respect robots.txt | On / Off | On | Skip URLs disallowed by the site's robots.txt |
 
-A hard **3-minute timeout** is applied to every crawl on the client side; the server never hangs indefinitely.
+A hard **5-minute timeout** is applied on the server — when it is hit, the pages crawled so far are returned as a partial graph. Stopping a crawl (or closing the tab) also stops the server-side browser.
+
+Pages that respond with an HTTP error (4xx / 5xx, e.g. **403 Forbidden**) are drawn with a **red border and red incoming links** in the graph.
 
 ---
 
@@ -177,7 +179,16 @@ cd website-graph-explorer
 bun install
 ```
 
+### Install the crawler browser
+
+```bash
+npm run install:browsers   # downloads Playwright's headless Chromium (one-time)
+```
+
 ### Start Redis
+
+Redis is optional for local development — without it, caching and rate limiting are simply skipped.
+
 
 ```bash
 docker run -d -p 6379:6379 --name graph-redis redis:7-alpine
@@ -264,6 +275,59 @@ D3.js Graph
 ---
 
 
+
+## Deployment (Render)
+
+The repo ships a production `Dockerfile` (Next.js standalone server + headless Chromium) and a `render.yaml` Blueprint.
+
+1. Push the repo to GitHub.
+2. In Render: **New → Blueprint** → connect the repo. Render reads `render.yaml` and creates the `graph-site` web service from the `Dockerfile`.
+3. Wait for the first build (a few minutes — it installs Chromium), then open the `*.onrender.com` URL.
+4. Health check: `https://<your-app>.onrender.com/api/health`.
+
+**Plan sizing** (measured peak ≈ 350 MB RAM with 2 parallel crawls):
+
+| Render plan | Parallel crawls (`MAX_CONCURRENT_CRAWLS`) |
+|---|---|
+| `free` (0.1 CPU / 512 MB) | not recommended — too slow for Chromium, sleeps when idle |
+| `0.5c-512mb` (default in `render.yaml`) | `1` |
+| `1c-2g` | `2`–`3` |
+
+**Optional cache:** uncomment the `keyvalue` service and the `REDIS_URL` variable in `render.yaml` to enable the 1-hour crawl cache.
+
+**After the first deploy — check client-IP handling** (rate limiting is per visitor IP):
+
+```bash
+curl -H "X-Forwarded-For: 1.2.3.4" https://<your-app>.onrender.com/api/health
+```
+
+`yourIp` must show **your real IP, not `1.2.3.4`**. If it shows `1.2.3.4`, visitors can fake their IP to skip the rate limit — adjust `getClientIp` in `src/lib/rateLimit.ts`.
+
+### Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `REDIS_URL` | — (disabled in production) | Crawl cache + shared rate limiting. Without it: no cache, in-memory rate limiting |
+| `MAX_CONCURRENT_CRAWLS` | `2` | Crawls running at once (each runs headless Chromium) |
+| `MAX_CRAWL_DEPTH` | `5` | Server-side depth cap |
+| `MAX_CRAWL_PAGES` | `200` | Server-side page cap |
+
+### Production behaviour
+
+- **Concurrency:** at most `MAX_CONCURRENT_CRAWLS` crawls at once and 1 per visitor; extra requests get a "server busy" message (HTTP 503 / 429).
+- **Rate limit:** 10 crawl requests per minute per IP.
+- **Timeouts:** 5-minute crawl limit (partial results returned); SSE heartbeat every 15 s keeps the stream open behind proxies.
+- **Memory:** measured peak ≈ 350 MiB with 2 concurrent crawls — 1 GB RAM is comfortable.
+- **Errors:** internal error details are hidden from users in production (logged server-side).
+
+### Run the production image locally
+
+```bash
+docker build -t graph-site .
+docker run -p 3000:3000 graph-site
+```
+
+---
 
 ## Author
 

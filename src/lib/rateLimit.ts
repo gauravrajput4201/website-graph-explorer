@@ -1,4 +1,4 @@
-import redis from "./redis";
+import { getRedis, isRedisReady } from "./redis";
 
 /** Matches IPv4, IPv6, and IPv4-mapped IPv6 (::ffff:x.x.x.x). */
 const IP_RE = /^(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]{2,39}(?:%[^\s]*)?)$/;
@@ -82,6 +82,49 @@ end
 return { newCount, retryAfterMs, resetMs }
 `;
 
+// ─── in-memory fallback ───────────────────────────────────────────────────────
+
+/**
+ * Same sliding-window-log algorithm as the Lua script, held in process memory.
+ * Used when Redis is not configured or unreachable. Correct for a single
+ * instance; with several instances each one enforces the limit separately.
+ */
+const memoryWindows = new Map<string, number[]>();
+const MEMORY_MAX_KEYS = 10_000;
+
+function memoryCheck(key: string, nowMs: number, limit: number, windowMs: number): RateLimitResult {
+  const cutoff = nowMs - windowMs;
+  const hits = (memoryWindows.get(key) ?? []).filter((t) => t > cutoff);
+  hits.push(nowMs);
+  memoryWindows.set(key, hits);
+
+  // Bound memory: drop the oldest keys if a flood of distinct IPs arrives
+  if (memoryWindows.size > MEMORY_MAX_KEYS) {
+    for (const k of memoryWindows.keys()) {
+      memoryWindows.delete(k);
+      if (memoryWindows.size <= MEMORY_MAX_KEYS * 0.9) break;
+    }
+  }
+
+  const count   = hits.length;
+  const resetMs = hits[0] + windowMs;
+  return {
+    allowed: count <= limit,
+    limit,
+    remaining: Math.max(0, limit - count),
+    retryAfter: count > limit ? Math.ceil(Math.max(0, resetMs - nowMs) / 1000) : 0,
+    reset: Math.floor(resetMs / 1000),
+  };
+}
+
+// Periodically forget idle keys so memory doesn't grow with unique visitors
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, hits] of memoryWindows) {
+    if (!hits.length || hits[hits.length - 1] < now - 10 * 60_000) memoryWindows.delete(k);
+  }
+}, 60_000).unref();
+
 /**
  * Returns a rate-limit check function bound to the given options.
  *
@@ -102,8 +145,11 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
     const key = `${prefix}:${safeId}`;
     const nowMs = Date.now();
 
+    // Redis not configured / down — same sliding window, kept in this process's memory
+    if (!isRedisReady()) return memoryCheck(key, nowMs, limit, windowMs);
+
     try {
-      const raw = await redis.eval(
+      const raw = await getRedis()!.eval(
         RATE_LIMIT_SCRIPT,
         1,
         key,
@@ -115,7 +161,7 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
       // Validate shape before use — guards against unexpected Redis responses
       if (!Array.isArray(raw) || raw.length < 2) {
         console.error("[RateLimit] Unexpected Lua result:", raw);
-        return { allowed: true, limit, remaining: limit, retryAfter: 0, reset: 0 };
+        return memoryCheck(key, nowMs, limit, windowMs);
       }
 
       const count        = Number(raw[0]);
@@ -124,7 +170,7 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
 
       if (!Number.isFinite(count) || !Number.isFinite(retryAfterMs) || !Number.isFinite(resetMs)) {
         console.error("[RateLimit] Non-numeric result:", raw);
-        return { allowed: true, limit, remaining: limit, retryAfter: 0, reset: 0 };
+        return memoryCheck(key, nowMs, limit, windowMs);
       }
 
       const remaining  = Math.max(0, limit - count);
@@ -133,10 +179,9 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
 
       return { allowed: count <= limit, limit, remaining, retryAfter, reset };
     } catch (err) {
-      // Fail open — a Redis outage must not block all traffic
-      // Log so the issue is observable in production metrics/logs
-      console.error("[RateLimit] Redis unavailable, failing open:", err instanceof Error ? err.message : err);
-      return { allowed: true, limit, remaining: limit, retryAfter: 0, reset: 0 };
+      // Redis error mid-request — fall back to the in-memory window
+      console.error("[RateLimit] Redis error, using in-memory limiter:", err instanceof Error ? err.message : err);
+      return memoryCheck(key, nowMs, limit, windowMs);
     }
   };
 }

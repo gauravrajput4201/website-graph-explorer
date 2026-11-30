@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { BarChart2, Download, ExternalLink, Layers, Network } from "lucide-react";
 import { NodePanel } from "@/components/graph/NodePanel";
-import type { GraphData, GraphNode } from "@/types";
+import type { GraphData, GraphNode, LinkKind } from "@/types";
+import { nodeKind, KIND_LABEL } from "@/lib/crawlUtils";
 
 type Phase = "loading" | "done" | "error";
 type Tab = "summary" | "pages";
@@ -43,7 +44,8 @@ export function GraphSidebar({ phase, graphData, selectedNode, onNodeDeselect }:
 
   const statusGroups = nodes.reduce<Record<string, number>>((acc, n) => {
     const bucket =
-      n.statusCode === 0 ? "unknown"
+      n.statusCode < 0 ? "na"
+      : n.statusCode === 0 ? "unknown"
       : n.statusCode >= 500 ? "5xx"
       : n.statusCode >= 400 ? "4xx"
       : "2xx";
@@ -52,7 +54,16 @@ export function GraphSidebar({ phase, graphData, selectedNode, onNodeDeselect }:
   }, {});
 
   const avgLinks = nodes.length ? (edges.length / nodes.length).toFixed(1) : "—";
-  const topPages = [...nodes].sort((a, b) => b.inDegree - a.inDegree).slice(0, 10);
+  const topPages = nodes
+    .filter((n) => nodeKind(n) === "page")
+    .sort((a, b) => b.inDegree - a.inDegree)
+    .slice(0, 10);
+
+  const kindCounts = nodes.reduce<Partial<Record<LinkKind, number>>>((acc, n) => {
+    const k = nodeKind(n);
+    acc[k] = (acc[k] ?? 0) + 1;
+    return acc;
+  }, {});
 
   return (
     <aside className="w-60 shrink-0 border-l border-border bg-card flex flex-col">
@@ -135,13 +146,28 @@ export function GraphSidebar({ phase, graphData, selectedNode, onNodeDeselect }:
                       <StatusBar label="2xx OK" count={statusGroups["2xx"]} total={nodes.length} color="bg-emerald-400" />
                     )}
                     {statusGroups["4xx"] != null && (
-                      <StatusBar label="4xx Error" count={statusGroups["4xx"]} total={nodes.length} color="bg-amber-400" />
+                      <StatusBar label="4xx Error" count={statusGroups["4xx"]} total={nodes.length} color="bg-red-400" />
                     )}
                     {statusGroups["5xx"] != null && (
                       <StatusBar label="5xx Error" count={statusGroups["5xx"]} total={nodes.length} color="bg-red-400" />
                     )}
                     {statusGroups["unknown"] != null && (
-                      <StatusBar label="Unknown" count={statusGroups["unknown"]} total={nodes.length} color="bg-muted-foreground/40" />
+                      <StatusBar label="Failed (no response)" count={statusGroups["unknown"]} total={nodes.length} color="bg-red-400" />
+                    )}
+                    {statusGroups["na"] != null && (
+                      <StatusBar label="No HTTP status (email / phone)" count={statusGroups["na"]} total={nodes.length} color="bg-muted-foreground/40" />
+                    )}
+                  </div>
+                </div>
+
+                {/* Link types */}
+                <div>
+                  <p className="text-[10px] uppercase tracking-widest text-muted-foreground/40 mb-2">Link types</p>
+                  <div className="space-y-2">
+                    {(["page", "external", "file", "email", "phone"] as const).map((k) =>
+                      kindCounts[k] != null ? (
+                        <StatusBar key={k} label={KIND_LABEL[k]} count={kindCounts[k]!} total={nodes.length} color="bg-primary/50" />
+                      ) : null,
                     )}
                   </div>
                 </div>

@@ -1,27 +1,66 @@
 import { NextRequest } from "next/server";
 import { ApiResponse } from "@/lib/apiResponse";
 import { ApiError, handleException } from "@/lib/exceptionHandler";
-import { crawlWebsite } from "@/lib/crawler";
+import { crawlWebsite, CrawlBlockedError } from "@/lib/crawler";
+import { acquireCrawlSlot } from "@/lib/crawlSlots";
 import { createRateLimiter, getClientIp } from "@/lib/rateLimit";
 import { validateCrawlUrl } from "@/lib/ssrf";
 import { crawlCacheKey, getCrawlCache, setCrawlCache } from "@/lib/crawlCache";
 
 const rateLimiter = createRateLimiter({ limit: 10, windowMs: 60_000, prefix: "rl:crawl" });
-const CRAWL_TIMEOUT_MS = 5 * 60_000; // 5 minutes
+const CRAWL_TIMEOUT_MS = 5 * 60_000; // 5 minutes — keep in sync with CLIENT_TIMEOUT_MS in GraphPage
+const HEARTBEAT_MS     = 15_000;     // keeps proxies (Railway / Render / nginx) from closing an idle stream
+
+// Server-side caps — match the UI options (depth 1–5, pages up to 200).
+// Raise via env only if the instance has the RAM / CPU for it.
+const MAX_DEPTH = Number(process.env.MAX_CRAWL_DEPTH) || 5;
+const MAX_PAGES = Number(process.env.MAX_CRAWL_PAGES) || 200;
+
+/** User-facing crawl error. Internal errors (Playwright, network stack) are not leaked in production. */
+function crawlErrorMessage(err: unknown): string {
+  if (err instanceof CrawlBlockedError) return err.message;
+  if (process.env.NODE_ENV !== "production" && err instanceof Error) return err.message;
+  return "The crawl failed unexpectedly. Please try again, or try a different site.";
+}
 
 const SSE_HEADERS = {
   "Content-Type": "text/event-stream",
-  "Cache-Control": "no-cache",
+  "Cache-Control": "no-cache, no-transform",
   Connection: "keep-alive",
+  "X-Accel-Buffering": "no", // stop reverse proxies buffering the stream
 } as const;
 
-function sseStream() {
+/**
+ * SSE helper. Writes never throw: once the client disconnects the stream is
+ * marked closed, `onClientGone` fires, and further events are dropped.
+ */
+function sseStream(onClientGone?: () => void) {
   const encoder = new TextEncoder();
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
-  const send = (event: object) =>
-    writer.write(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
-  return { readable, writer, send };
+  let closed = false;
+
+  const markGone = () => {
+    if (closed) return;
+    closed = true;
+    onClientGone?.();
+  };
+
+  const send = (event: object) => {
+    if (closed) return;
+    writer.write(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)).catch(markGone);
+  };
+  /** SSE comment line — ignored by the client, keeps the connection alive. */
+  const ping = () => {
+    if (closed) return;
+    writer.write(encoder.encode(": ping\n\n")).catch(markGone);
+  };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    writer.close().catch(() => {});
+  };
+  return { readable, send, ping, close };
 }
 
 /**
@@ -72,8 +111,13 @@ export async function POST(req: NextRequest): Promise<Response> {
 
     await validateCrawlUrl(url); // SSRF guard — protocol + private IP check
 
-    const crawlDepth       = typeof depth    === "number" && depth    >= 1 && depth    <= 10  ? depth    : 2;
-    const crawlMaxPages    = typeof maxPages === "number" && maxPages >= 1 && maxPages <= 500 ? maxPages : 100;
+    if (depth !== undefined && (!Number.isInteger(depth) || (depth as number) < 1 || (depth as number) > MAX_DEPTH))
+      throw new ApiError(400, `depth must be an integer between 1 and ${MAX_DEPTH}`);
+    if (maxPages !== undefined && (!Number.isInteger(maxPages) || (maxPages as number) < 1 || (maxPages as number) > MAX_PAGES))
+      throw new ApiError(400, `maxPages must be an integer between 1 and ${MAX_PAGES}`);
+
+    const crawlDepth       = (depth as number | undefined) ?? 3;
+    const crawlMaxPages    = (maxPages as number | undefined) ?? 50;
     const crawlRespectRobots = respectRobots === true;
 
     // ── Cache hit ──────────────────────────────────────────────────────────
@@ -81,33 +125,55 @@ export async function POST(req: NextRequest): Promise<Response> {
     const cached   = await getCrawlCache(cacheKey);
 
     if (cached) {
-      const { readable, writer, send } = sseStream();
+      const { readable, send, close } = sseStream();
       send({ type: "done", data: cached });
-      writer.close();
+      close();
       return new Response(readable, { headers: { ...SSE_HEADERS, "X-Cache": "HIT" } });
     }
 
+    // ── Concurrency: each crawl runs a full Chromium ───────────────────────
+    const slot = acquireCrawlSlot(getClientIp(req));
+    if (!slot.ok) {
+      const message = slot.reason === "per-ip"
+        ? "You already have a crawl running. Wait for it to finish, or stop it first."
+        : "The server is busy with other crawls right now. Please try again in a minute.";
+      const res = ApiResponse(false, slot.reason === "per-ip" ? 429 : 503, null, message);
+      res.headers.set("Retry-After", "30");
+      return res;
+    }
+
     // ── Cache miss: crawl with hard timeout ────────────────────────────────
-    const { readable, writer, send } = sseStream();
     const controller = new AbortController();
     const timeoutId  = setTimeout(() => controller.abort("timeout"), CRAWL_TIMEOUT_MS);
 
+    // Stop button / closed tab → stop Chromium instead of crawling to the end.
+    const stopCrawl = () => { if (!controller.signal.aborted) controller.abort("client-disconnected"); };
+    req.signal?.addEventListener("abort", stopCrawl, { once: true });
+    const { readable, send, ping, close } = sseStream(stopCrawl);
+    const heartbeat = setInterval(ping, HEARTBEAT_MS);
+    const finish = () => {
+      clearTimeout(timeoutId);
+      clearInterval(heartbeat);
+      slot.release();
+      close();
+    };
+
     crawlWebsite(
       { url, depth: crawlDepth, maxPages: crawlMaxPages, respectRobots: crawlRespectRobots, signal: controller.signal },
-      (visit) => send({ type: "log", url: visit.url, status: visit.status, blocked: visit.blocked, blockedReason: visit.blockedReason }),
+      (visit) => send({ type: "log", url: visit.url, status: visit.status, kind: visit.kind, blocked: visit.blocked, blockedReason: visit.blockedReason }),
     )
       .then((data) => {
-        clearTimeout(timeoutId);
-        const timedOut = controller.signal.aborted;
-        if (!timedOut) setCrawlCache(cacheKey, data);
+        const aborted  = controller.signal.aborted;
+        const timedOut = aborted && controller.signal.reason === "timeout";
+        // Partial results (timeout or client gone) are never cached.
+        if (!aborted) setCrawlCache(cacheKey, data);
         send({ type: "done", data, ...(timedOut && { timedOut: true }) });
-        writer.close();
       })
       .catch((err) => {
-        clearTimeout(timeoutId);
-        send({ type: "error", message: err instanceof Error ? err.message : "Crawl failed" });
-        writer.close();
-      });
+        console.error("[Crawl] failed:", err instanceof Error ? err.message : err);
+        send({ type: "error", message: crawlErrorMessage(err) });
+      })
+      .finally(finish);
 
     return new Response(readable, { headers: { ...SSE_HEADERS, "X-Cache": "MISS" } });
   } catch (error) {

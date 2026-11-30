@@ -18,9 +18,15 @@ import { GraphSidebar } from "@/components/graph/GraphSidebar";
 import { useCrawlStore } from "@/store/crawlStore";
 import { hms } from "@/lib/crawlUtils";
 import type { BlockedReason } from "@/lib/crawler";
-import type { GraphData, GraphNode } from "@/types";
+import type { GraphData, GraphNode, LinkKind } from "@/types";
 
 type Phase = "loading" | "done" | "error";
+
+/**
+ * Client-side safety net. The server stops at 5 minutes and still returns
+ * partial results, so this only fires if the stream itself hangs.
+ */
+const CLIENT_TIMEOUT_MS = 5 * 60_000 + 30_000;
 
 function parseDomain(url: string): string {
   try { return new URL(url).hostname; } catch { return url; }
@@ -64,7 +70,9 @@ export default function GraphPage() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     const { signal } = ctrl;
-    const timer = setTimeout(() => ctrl.abort(), 180_000);
+    let clientTimedOut = false;
+    // Covers the whole stream, not just the initial response headers.
+    const timer = setTimeout(() => { clientTimedOut = true; ctrl.abort(); }, CLIENT_TIMEOUT_MS);
 
     try {
       const res = await fetch("/api/crawl", {
@@ -73,7 +81,6 @@ export default function GraphPage() {
         body: JSON.stringify({ url: crawlUrl, depth, maxPages, respectRobots }),
         signal,
       });
-      clearTimeout(timer);
       if (signal.aborted) return;
 
       if (!res.ok || !res.body) {
@@ -85,11 +92,16 @@ export default function GraphPage() {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let finished = false;
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (signal.aborted) { reader.cancel(); return; }
+        if (signal.aborted) {
+          reader.cancel().catch(() => {});
+          if (clientTimedOut) throw new Error("Crawl timed out. Try reducing depth or max pages.");
+          return;
+        }
 
         buffer += decoder.decode(value, { stream: true });
 
@@ -104,6 +116,7 @@ export default function GraphPage() {
             type: "log" | "done" | "error";
             url?: string;
             status?: number;
+            kind?: LinkKind;
             blocked?: true;
             blockedReason?: BlockedReason;
             data?: GraphData;
@@ -116,12 +129,15 @@ export default function GraphPage() {
               id: Date.now() + Math.random(),
               time: hms(),
               status: event.status,
-              path: pathFromUrl(event.url),
+              // pages show their path; other links (external, files) show the full URL
+              path: event.kind ? event.url : pathFromUrl(event.url),
+              ...(event.kind && { kind: event.kind }),
               ...(event.blocked && { blocked: true, blockedReason: event.blockedReason }),
             };
             setCrawlLog((prev) => [...prev.slice(-99), entry]);
           } else if (event.type === "done" && event.data) {
             if (event.timedOut) setTimedOut(true);
+            finished = true;
             setGraphData(event.data);
             setPhase("done");
           } else if (event.type === "error") {
@@ -129,22 +145,32 @@ export default function GraphPage() {
           }
         }
       }
+
+      // Server closed the stream without a result (crash, proxy cut-off, …).
+      if (!finished && !signal.aborted) {
+        throw new Error("Connection to the crawler was lost. Please try again.");
+      }
     } catch (err) {
-      clearTimeout(timer);
-      if (signal.aborted) return;
+      // Stopped by the user or superseded by a new crawl — not an error.
+      if (signal.aborted && !clientTimedOut) return;
       setErrorMsg(
-        err instanceof Error && err.name === "AbortError"
+        clientTimedOut
           ? "Crawl timed out. Try reducing depth or max pages."
           : err instanceof Error
           ? err.message
           : "Failed to crawl the website.",
       );
       setPhase("error");
+    } finally {
+      clearTimeout(timer);
     }
   }, [url, depth, maxPages, respectRobots]);
 
   useEffect(() => {
     if (!url) { router.replace("/"); return; }
+    // Kicks off the external crawl request on mount. The state resets inside
+    // startCrawl are no-ops here (initial state already matches).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     startCrawl();
     return () => abortRef.current?.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps

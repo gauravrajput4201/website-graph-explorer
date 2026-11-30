@@ -12,16 +12,8 @@ export const getApiDocs = async () => {
         version: "1.0.0",
         description: "API for managing site graph crawling and visualization",
       },
-      servers: [
-        {
-          url: "http://localhost:3000",
-          description: "Local development server",
-        },
-        {
-          url: process.env.NEXT_PUBLIC_API_URL || "https://api.example.com",
-          description: "Production server",
-        },
-      ],
+      // Relative server → "Try it out" calls whichever domain serves the docs
+      servers: [{ url: "/", description: "This server" }],
       components: {
         schemas: {
           ApiResponse: {

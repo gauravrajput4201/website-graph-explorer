@@ -62,10 +62,31 @@ export async function validateCrawlUrl(rawUrl: string): Promise<void> {
     return;
   }
 
-  let address: string;
-  try { ({ address } = await dnsLookup(hostname, { family: 0 })); }
+  let addresses: { address: string }[];
+  try { addresses = await dnsLookup(hostname, { all: true }); }
   catch { throw new ApiError(400, `Could not resolve host: ${hostname}`); }
 
-  if (isPrivateIp(address))
+  // Every resolved address must be public — a host with one public and one
+  // private record could otherwise be used to reach internal services.
+  if (addresses.length === 0 || addresses.some(({ address }) => isPrivateIp(address)))
     throw new ApiError(400, "Crawling private or internal addresses is not allowed");
+}
+
+/**
+ * Non-throwing variant used by the crawler to vet redirect targets mid-crawl.
+ * Results are memoised per hostname for the lifetime of the given cache.
+ */
+export async function isSafeCrawlHost(
+  rawUrl: string,
+  cache: Map<string, Promise<boolean>>,
+): Promise<boolean> {
+  let hostname: string;
+  try { hostname = new URL(rawUrl).hostname; } catch { return false; }
+
+  let pending = cache.get(hostname);
+  if (!pending) {
+    pending = validateCrawlUrl(rawUrl).then(() => true, () => false);
+    cache.set(hostname, pending);
+  }
+  return pending;
 }

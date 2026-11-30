@@ -4,12 +4,15 @@ import { useEffect, useRef } from "react";
 import { Info, Loader2 } from "lucide-react";
 import { statusColor, statusIcon } from "@/lib/crawlUtils";
 import type { BlockedReason } from "@/lib/crawler";
+import type { LinkKind } from "@/types";
 
 export interface LogEntry {
   id: number;
   time: string;
   status: number;
   path: string;
+  /** Set for non-page links (external / file) checked after the crawl. */
+  kind?: LinkKind;
   blocked?: true;
   blockedReason?: BlockedReason;
 }
@@ -30,9 +33,11 @@ export function CrawlPanel({ domain, maxPages, logEntries }: CrawlPanelProps) {
     }
   }, [logEntries]);
 
-  const pages     = logEntries.filter((e) => !e.blocked).length;
+  const pageEntries = logEntries.filter((e) => !e.kind);
+  const pages     = pageEntries.filter((e) => !e.blocked).length;
+  // errors include failing pages AND failing links (external / files)
   const errors    = logEntries.filter((e) => !e.blocked && (e.status >= 400 || e.status === 0)).length;
-  const redirects = logEntries.filter((e) => !e.blocked && e.status >= 300 && e.status < 400).length;
+  const redirects = pageEntries.filter((e) => !e.blocked && e.status >= 300 && e.status < 400).length;
   const blocked   = logEntries.filter((e) => e.blocked).length;
 
   const progress = Math.min((pages / Math.max(maxPages, 1)) * 95, 95);
@@ -111,7 +116,7 @@ export function CrawlPanel({ domain, maxPages, logEntries }: CrawlPanelProps) {
                 <div key={entry.id} className="flex items-center gap-3">
                   <span className="text-muted-foreground/40 shrink-0 tabular-nums w-16">{entry.time}</span>
                   <BlockedBadge entry={entry} />
-                  <span className="text-muted-foreground/60 shrink-0">GET</span>
+                  <span className="text-muted-foreground/60 shrink-0 w-8">{entry.kind ? LOG_KIND_LABEL[entry.kind] : "GET"}</span>
                   <span className="text-foreground/80 flex-1 truncate">{entry.path}</span>
                   {entry.blocked
                     ? <BlockedIcon reason={entry.blockedReason} />
@@ -140,6 +145,15 @@ export function CrawlPanel({ domain, maxPages, logEntries }: CrawlPanelProps) {
 
 // ─── log row helpers ──────────────────────────────────────────────────────────
 
+/** Method column for link checks (pages show "GET"). */
+const LOG_KIND_LABEL: Record<LinkKind, string> = {
+  page: "GET",
+  external: "EXT",
+  file: "FILE",
+  email: "MAIL",
+  phone: "TEL",
+};
+
 const BLOCKED_LABEL: Record<BlockedReason, string> = {
   robots:  "ROBOTS",
   timeout: "TIMEOUT",
@@ -148,7 +162,7 @@ const BLOCKED_LABEL: Record<BlockedReason, string> = {
 
 const BLOCKED_COLOR: Record<BlockedReason, string> = {
   robots:  "text-violet-400",
-  timeout: "text-orange-400",
+  timeout: "text-red-400", // timed out = failed to retrieve
   error:   "text-red-400",
 };
 

@@ -1,11 +1,11 @@
-export interface IApiResponse<T = any> {
+export interface IApiResponse<T = unknown> {
   success: boolean;
   code: number;
   data: T | null;
   message?: string;
 }
 
-export function ApiResponse<T = any>(
+export function ApiResponse<T = unknown>(
   success: boolean,
   code: number,
   data?: T,
