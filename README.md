@@ -293,7 +293,7 @@ The repo ships a production `Dockerfile` (Next.js standalone server + headless C
 | `0.5c-512mb` (default in `render.yaml`) | `1` |
 | `1c-2g` | `2`–`3` |
 
-**Optional cache:** uncomment the `keyvalue` service and the `REDIS_URL` variable in `render.yaml` to enable the 1-hour crawl cache.
+**Redis cache (enabled):** `render.yaml` also creates a free Key Value instance (`graph-cache`, 25 MB, private network only) and wires its URL into `REDIS_URL` — giving a 1-hour crawl cache and shared rate limiting. Confirm with `/api/health` → `"redis": "connected"`. To run without it, remove the `keyvalue` service and the `REDIS_URL` entry; the app still works.
 
 **After the first deploy — check client-IP handling** (rate limiting is per visitor IP):
 

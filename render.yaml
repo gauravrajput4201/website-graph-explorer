@@ -21,17 +21,19 @@ services:
         value: "5"
       - key: MAX_CRAWL_PAGES
         value: "200"
-      # Optional crawl cache — uncomment together with the keyvalue service below
-      # - key: REDIS_URL
-      #   fromService:
-      #     name: graph-cache
-      #     type: keyvalue
-      #     property: connectionString
+      # Crawl cache + shared rate limiting — private URL of the keyvalue service below
+      - key: REDIS_URL
+        fromService:
+          name: graph-cache
+          type: keyvalue
+          property: connectionString
 
-  # Optional: Redis-compatible cache (free: 25 MB). Without it the app runs
-  # fine — no crawl cache, rate limiting stays in-memory (single instance).
-  # - type: keyvalue
-  #   name: graph-cache
-  #   plan: free
-  #   region: singapore
-  #   ipAllowList: [] # private network only
+  # Redis-compatible cache (free: 25 MB ≈ 90 cached 50-page crawls; entries
+  # expire after 1 h, oldest evicted first when full). Remove this service and
+  # REDIS_URL above to run without a cache — the app still works.
+  - type: keyvalue
+    name: graph-cache
+    plan: free
+    region: singapore # must match the web service for the private network
+    ipAllowList: [] # private network only — not reachable from the internet
+    maxmemoryPolicy: allkeys-lru
