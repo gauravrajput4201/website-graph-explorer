@@ -62,6 +62,11 @@ const MAX_LINKS_PER_PAGE = 50;
 const MAX_LEAF_LINKS = 400;
 const LINK_CHECK_CONCURRENCY = 12;
 const LINK_CHECK_TIMEOUT_MS = 10_000;
+/**
+ * Max time to load one page. Slow CPUs (e.g. Render free: 0.1 CPU) need more
+ * than the 15 s default — set CRAWL_PAGE_TIMEOUT_MS there (e.g. 30000).
+ */
+const PAGE_TIMEOUT_MS = Number(process.env.CRAWL_PAGE_TIMEOUT_MS) || 15_000;
 
 interface ClassifiedLink {
   kind: LinkKind;
@@ -320,7 +325,7 @@ export async function crawlWebsite(
 
       try {
         const response = await page.goto(current.url, {
-          timeout: 15000,
+          timeout: PAGE_TIMEOUT_MS,
           waitUntil: "domcontentloaded",
         });
 

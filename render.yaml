@@ -6,10 +6,12 @@ services:
     name: graph-site
     runtime: docker
     dockerfilePath: ./Dockerfile
-    # 0.5 CPU / 512 MB. Measured peak ≈ 350 MB with 2 crawls, so 512 MB is
-    # safe with ONE crawl at a time. For 2+ parallel crawls use 1c-2g and
-    # raise MAX_CONCURRENT_CRAWLS. ("free" is 0.1 CPU — too slow for Chromium.)
-    plan: 0.5c-512mb
+    # FREE: 0.1 CPU / 512 MB, sleeps after 15 min idle (first visit then waits
+    # ~1 min to wake). RAM is enough (measured peak ≈ 350 MB with 2 crawls) but
+    # the CPU is slow: one crawl at a time, longer page timeout, and big crawls
+    # may hit the 5-min limit and return partial results.
+    # Upgrade path: 0.5c-512mb (≈5× CPU, no sleep) → 1c-2g (2+ parallel crawls).
+    plan: free
     region: singapore # closest Render region to India; cannot be changed later
     healthCheckPath: /api/health
     autoDeployTrigger: commit
@@ -21,6 +23,9 @@ services:
         value: "5"
       - key: MAX_CRAWL_PAGES
         value: "200"
+      # 0.1 CPU loads pages slowly — allow 30 s per page instead of 15 s
+      - key: CRAWL_PAGE_TIMEOUT_MS
+        value: "30000"
       # Crawl cache + shared rate limiting — private URL of the keyvalue service below
       - key: REDIS_URL
         fromService:
